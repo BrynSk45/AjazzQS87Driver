@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -22,6 +21,7 @@ public partial class MainWindow : Window
     private readonly AppStateConfig _appState;
     private readonly AjazzHidService _hidService;
     private readonly Dictionary<int, Border> _keyCapBorders = new();
+    private readonly Dictionary<int, TextBlock> _keyCapTopLabels = new();
     private readonly Dictionary<int, TextBlock> _keyCapBindLabels = new();
     private readonly StringBuilder _logBuilder = new();
 
@@ -30,6 +30,7 @@ public partial class MainWindow : Window
     private IntPtr _currentTrayHIcon = IntPtr.Zero;
     private bool _forceExit;
     private bool _suppressUiEvents;
+    private bool _lastBannerIsWarning;
 
     private PhysicalKeySpec _selectedKey = KeyboardLayoutCatalog.Keys[13]; // Default select F13 (K45)
     private byte _currentLayer = 1; // 1 = Top, 2 = Fn
@@ -64,14 +65,15 @@ public partial class MainWindow : Window
         public override string ToString() => DisplayText;
     }
 
-    public MainWindow()
+    public MainWindow(AppStateConfig? preloadedState = null)
     {
         InitializeComponent();
 
-        _appState = ConfigStore.Load();
+        _appState = preloadedState ?? ConfigStore.Load();
         _hidService = new AjazzHidService(_appState);
         _hidService.LogMessage += OnHidLogMessage;
         _hidService.StatusChanged += OnHidStatusChanged;
+        ThemeManager.EffectiveThemeChanged += OnEffectiveThemeChanged;
 
         InitializeCatalogControls();
         InitializeSystemTray();
@@ -80,6 +82,7 @@ public partial class MainWindow : Window
         LoadActiveProfileToUi();
         RefreshMacroListUi();
         SelectPhysicalKey(_selectedKey);
+        UpdateQuickThemeButtonGlyph();
 
         UpdateStatusUi(_hidService.GetCurrentSnapshot());
         _hidService.StartBackgroundMonitor();
@@ -88,9 +91,169 @@ public partial class MainWindow : Window
     private KeyboardProfile ActiveProfile =>
         _appState.Profiles.FirstOrDefault(p => p.Id == _appState.ActiveProfileId) ?? _appState.Profiles[0];
 
+    // ==================== Frameless WinUI 3 Window Chrome & Navigation ====================
+
+    private void Window_SourceInitialized(object sender, EventArgs e)
+    {
+        ThemeManager.ApplyWindowDwmAttributes(this, ThemeManager.IsDarkEffective);
+    }
+
+    private void Window_StateChanged(object sender, EventArgs e)
+    {
+        if (WindowState == WindowState.Maximized)
+        {
+            RootWindowBorder.Padding = new Thickness(7);
+            BtnMaxRestore.Content = "\uE923";
+            BtnMaxRestore.ToolTip = "向下还原";
+        }
+        else
+        {
+            RootWindowBorder.Padding = new Thickness(0);
+            BtnMaxRestore.Content = "\uE922";
+            BtnMaxRestore.ToolTip = "最大化";
+        }
+    }
+
+    private void BtnMinimize_Click(object sender, RoutedEventArgs e)
+    {
+        WindowState = WindowState.Minimized;
+    }
+
+    private void BtnMaxRestore_Click(object sender, RoutedEventArgs e)
+    {
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    }
+
+    private void BtnClose_Click(object sender, RoutedEventArgs e)
+    {
+        Close();
+    }
+
+    private void NavItem_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || PageKeyRemap == null) return;
+
+        PageKeyRemap.Visibility = NavKeyRemap.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        PageMacros.Visibility = NavMacros.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        PageSettings.Visibility = NavSettings.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        PageDiagnostics.Visibility = NavDiagnostics.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+
+        TxtPageTitle.Text = NavKeyRemap.IsChecked == true ? "键位映射"
+            : NavMacros.IsChecked == true ? "板载宏管理"
+            : NavSettings.IsChecked == true ? "设置与个性化"
+            : "按键测试与通信日志";
+    }
+
+    // ==================== Theme & AutoStart Settings ====================
+
+    private void BtnQuickTheme_Click(object sender, RoutedEventArgs e)
+    {
+        var next = _appState.ThemeMode switch
+        {
+            AppThemeMode.System => AppThemeMode.Light,
+            AppThemeMode.Light => AppThemeMode.Dark,
+            _ => AppThemeMode.System
+        };
+        ApplyAndSaveThemeMode(next, showFeedback: true);
+    }
+
+    private void CmbThemeMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressUiEvents || !IsLoaded) return;
+        var mode = CmbThemeMode.SelectedIndex switch
+        {
+            1 => AppThemeMode.Light,
+            2 => AppThemeMode.Dark,
+            _ => AppThemeMode.System
+        };
+        ApplyAndSaveThemeMode(mode, showFeedback: true);
+    }
+
+    private void ApplyAndSaveThemeMode(AppThemeMode mode, bool showFeedback)
+    {
+        _appState.ThemeMode = mode;
+        ConfigStore.Save(_appState);
+
+        _suppressUiEvents = true;
+        try
+        {
+            CmbThemeMode.SelectedIndex = (int)mode;
+        }
+        finally
+        {
+            _suppressUiEvents = false;
+        }
+
+        ThemeManager.ApplyTheme(mode, this);
+        UpdateQuickThemeButtonGlyph();
+
+        if (showFeedback)
+        {
+            string modeName = mode switch
+            {
+                AppThemeMode.Light => "浅色模式 (Light)",
+                AppThemeMode.Dark => "深色模式 (Dark)",
+                _ => $"跟随系统设置（当前系统为{(ThemeManager.IsDarkEffective ? "深色" : "浅色")}）"
+            };
+            ShowBanner($"🎨 外观主题已切换为：{modeName}", isWarning: false);
+        }
+    }
+
+    private void UpdateQuickThemeButtonGlyph()
+    {
+        if (BtnQuickTheme == null) return;
+        BtnQuickTheme.Content = _appState.ThemeMode switch
+        {
+            AppThemeMode.Light => "☀️",
+            AppThemeMode.Dark => "🌙",
+            _ => "🌓"
+        };
+        BtnQuickTheme.ToolTip = _appState.ThemeMode switch
+        {
+            AppThemeMode.Light => "当前：浅色模式（点击切换深色）",
+            AppThemeMode.Dark => "当前：深色模式（点击切换跟随系统）",
+            _ => "当前：跟随系统（点击切换浅色）"
+        };
+    }
+
+    private void OnEffectiveThemeChanged(bool isDark)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            ThemeManager.ApplyWindowDwmAttributes(this, isDark);
+            RefreshKeyboardVisualStyle();
+            if (_lastSnapshot != null)
+            {
+                UpdateStatusUi(_lastSnapshot);
+            }
+            ApplyBannerBrushStyle(_lastBannerIsWarning);
+        });
+    }
+
+    private void ChkAutoStart_Click(object sender, RoutedEventArgs e)
+    {
+        bool enable = ChkAutoStart.IsChecked == true;
+        var (ok, msg) = StartupManager.SetAutoStart(enable);
+        if (!ok)
+        {
+            _suppressUiEvents = true;
+            ChkAutoStart.IsChecked = StartupManager.IsAutoStartEnabled();
+            _suppressUiEvents = false;
+        }
+        ChkAutoStartSilent.IsEnabled = ChkAutoStart.IsChecked == true;
+        ShowBanner(ok ? $"🚀 {msg}" : $"⚠️ {msg}", isWarning: !ok);
+    }
+
+    private void ChkAutoStartSilent_Click(object sender, RoutedEventArgs e)
+    {
+        _appState.AutoStartSilentToTray = ChkAutoStartSilent.IsChecked == true;
+        ConfigStore.Save(_appState);
+    }
+
+    // ==================== Initialization & System Tray ====================
+
     private void InitializeCatalogControls()
     {
-        // Media & System options
         foreach (var opt in KeyboardLayoutCatalog.MediaAndSystemOptions)
         {
             LstMediaOptions.Items.Add(new ActionListItem(opt, $"[{opt.Category}] {opt.Title}  (0x{opt.TargetCode:X2})"));
@@ -98,7 +261,6 @@ public partial class MainWindow : Window
         if (LstMediaOptions.Items.Count > 0)
             LstMediaOptions.SelectedIndex = 0;
 
-        // Shortcut presets
         CmbShortcutPresets.Items.Add("-- 选择常用快捷键预设（可选） --");
         foreach (var preset in KeyboardLayoutCatalog.ShortcutPresets)
         {
@@ -106,7 +268,6 @@ public partial class MainWindow : Window
         }
         CmbShortcutPresets.SelectedIndex = 0;
 
-        // Standard HID keys
         foreach (var (code, group, name) in KeyboardLayoutCatalog.StandardHidKeys)
         {
             var item = new HidKeyListItem(code, $"[{group}] {name}  (0x{code:X2})");
@@ -118,7 +279,25 @@ public partial class MainWindow : Window
         CmbComboMainKey.SelectedIndex = 0;
         CmbMacroStepKey.SelectedIndex = 0;
 
-        ChkCloseToTray.IsChecked = _appState.CloseToTray;
+        _suppressUiEvents = true;
+        try
+        {
+            CmbThemeMode.SelectedIndex = (int)_appState.ThemeMode;
+            bool autoStartOn = StartupManager.IsAutoStartEnabled();
+            if (autoStartOn)
+            {
+                // Keep registry executable path fresh if the portable EXE was moved
+                StartupManager.SetAutoStart(true);
+            }
+            ChkAutoStart.IsChecked = autoStartOn;
+            ChkAutoStartSilent.IsChecked = _appState.AutoStartSilentToTray;
+            ChkAutoStartSilent.IsEnabled = autoStartOn;
+            ChkCloseToTray.IsChecked = _appState.CloseToTray;
+        }
+        finally
+        {
+            _suppressUiEvents = false;
+        }
     }
 
     private void InitializeSystemTray()
@@ -147,11 +326,7 @@ public partial class MainWindow : Window
         menu.Items.Add("打开主界面", null, (_, _) => Dispatcher.Invoke(RestoreFromTray));
         menu.Items.Add("立即刷新电池电量", null, async (_, _) => await _hidService.RefreshStatusAsync(true));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        menu.Items.Add("退出程序", null, (_, _) => Dispatcher.Invoke(() =>
-        {
-            _forceExit = true;
-            Close();
-        }));
+        menu.Items.Add("退出程序", null, (_, _) => Dispatcher.Invoke(ForceShutdownCleanly));
 
         _trayIcon.ContextMenuStrip = menu;
         _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(RestoreFromTray);
@@ -164,6 +339,13 @@ public partial class MainWindow : Window
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
         Activate();
+    }
+
+    public void ForceShutdownCleanly()
+    {
+        _forceExit = true;
+        Close();
+        System.Windows.Application.Current?.Shutdown(0);
     }
 
     private void UpdateTrayIconVisual(int? batteryPct, DeviceOnlineState state)
@@ -189,22 +371,16 @@ public partial class MainWindow : Window
                 if (_trayAvatarBitmap != null)
                 {
                     g.DrawImage(_trayAvatarBitmap, 0, 0, 32, 32);
-                    // Draw a tiny status indicator dot at the bottom-right corner
-                    using var bgBrush = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(15, 23, 42));
+                    using var bgBrush = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(24, 24, 24));
                     using var dotBrush = new System.Drawing.SolidBrush(statusColor);
                     g.FillEllipse(bgBrush, 20, 20, 12, 12);
                     g.FillEllipse(dotBrush, 22, 22, 8, 8);
                 }
                 else
                 {
-                    g.Clear(System.Drawing.Color.FromArgb(15, 23, 42));
+                    g.Clear(System.Drawing.Color.FromArgb(24, 24, 24));
                     using var pen = new System.Drawing.Pen(statusColor, 2f);
                     g.DrawRectangle(pen, 2, 2, 27, 27);
-                    string txt = batteryPct.HasValue ? (batteryPct.Value >= 100 ? "FF" : batteryPct.Value.ToString()) : "--";
-                    using var font = new System.Drawing.Font("Segoe UI", 11f, System.Drawing.FontStyle.Bold, System.Drawing.GraphicsUnit.Pixel);
-                    using var brush = new System.Drawing.SolidBrush(System.Drawing.Color.White);
-                    var sz = g.MeasureString(txt, font);
-                    g.DrawString(txt, font, brush, (32 - sz.Width) / 2f, (32 - sz.Height) / 2f);
                 }
             }
 
@@ -232,10 +408,13 @@ public partial class MainWindow : Window
         }
     }
 
+    // ==================== 88-Key Visual Diagram (Light & Dark Adaptive) ====================
+
     private void BuildVisualKeyboard()
     {
         KeyboardCanvas.Children.Clear();
         _keyCapBorders.Clear();
+        _keyCapTopLabels.Clear();
         _keyCapBindLabels.Clear();
 
         foreach (var key in KeyboardLayoutCatalog.Keys)
@@ -245,7 +424,7 @@ public partial class MainWindow : Window
                 Width = key.Width,
                 Height = key.Height,
                 CornerRadius = new CornerRadius(5),
-                BorderThickness = new Thickness(1.4),
+                BorderThickness = new Thickness(1.3),
                 Cursor = System.Windows.Input.Cursors.Hand,
                 Tag = key
             };
@@ -259,7 +438,6 @@ public partial class MainWindow : Window
                 Text = key.TopLegend,
                 FontSize = key.TopLegend.Length > 5 ? 8.2 : 9.5,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
 
@@ -289,17 +467,25 @@ public partial class MainWindow : Window
             KeyboardCanvas.Children.Add(border);
 
             _keyCapBorders[key.Index] = border;
+            _keyCapTopLabels[key.Index] = topLabel;
             _keyCapBindLabels[key.Index] = subLabel;
         }
     }
 
     private void RefreshKeyboardVisualStyle()
     {
+        if (_keyCapBorders.Count == 0) return;
+
         var profile = ActiveProfile;
+        bool dark = ThemeManager.IsDarkEffective;
+        var accentBorder = dark
+            ? new SolidColorBrush(Color.FromRgb(0x60, 0xCD, 0xFF))
+            : new SolidColorBrush(Color.FromRgb(0x00, 0x67, 0xC0));
 
         foreach (var key in KeyboardLayoutCatalog.Keys)
         {
             var border = _keyCapBorders[key.Index];
+            var top = _keyCapTopLabels[key.Index];
             var sub = _keyCapBindLabels[key.Index];
             bool isSelected = key.Index == _selectedKey.Index;
             bool fnLockedKey = (_currentLayer == 2 && key.FnLayerDisabled) || key.HidCode == 0xAF;
@@ -307,50 +493,73 @@ public partial class MainWindow : Window
             var binding = profile.Bindings.FirstOrDefault(b =>
                 b.Layer == _currentLayer && b.SrcKeyCode == key.HidCode && b.Kind != KeyBindingKind.Default);
 
+            top.Foreground = dark
+                ? new SolidColorBrush(Color.FromRgb(241, 245, 249))
+                : new SolidColorBrush(Color.FromRgb(30, 41, 59));
+
             if (fnLockedKey)
             {
-                border.Background = new SolidColorBrush(Color.FromRgb(23, 31, 46));
+                border.Background = dark
+                    ? new SolidColorBrush(Color.FromRgb(32, 32, 32))
+                    : new SolidColorBrush(Color.FromRgb(241, 245, 249));
                 border.BorderBrush = isSelected
-                    ? new SolidColorBrush(Color.FromRgb(56, 189, 248))
-                    : new SolidColorBrush(Color.FromRgb(71, 85, 105));
+                    ? accentBorder
+                    : (dark ? new SolidColorBrush(Color.FromRgb(62, 62, 62)) : new SolidColorBrush(Color.FromRgb(203, 213, 225)));
+                top.Foreground = dark
+                    ? new SolidColorBrush(Color.FromRgb(140, 140, 140))
+                    : new SolidColorBrush(Color.FromRgb(100, 116, 139));
                 sub.Text = string.IsNullOrEmpty(key.SubLegend) ? "🔒" : $"🔒{key.SubLegend}";
-                sub.Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184));
+                sub.Foreground = dark
+                    ? new SolidColorBrush(Color.FromRgb(148, 163, 184))
+                    : new SolidColorBrush(Color.FromRgb(100, 116, 139));
                 border.ToolTip = key.FnReservedHint ?? "固件保留按键";
             }
             else if (binding != null)
             {
                 if (binding.Kind == KeyBindingKind.Disabled)
                 {
-                    border.Background = new SolidColorBrush(Color.FromRgb(69, 10, 10));
+                    border.Background = dark
+                        ? new SolidColorBrush(Color.FromRgb(64, 24, 24))
+                        : new SolidColorBrush(Color.FromRgb(254, 226, 226));
                     border.BorderBrush = isSelected
-                        ? new SolidColorBrush(Color.FromRgb(56, 189, 248))
+                        ? accentBorder
                         : new SolidColorBrush(Color.FromRgb(239, 68, 68));
                     sub.Text = "禁用";
-                    sub.Foreground = new SolidColorBrush(Color.FromRgb(252, 165, 165));
+                    sub.Foreground = dark
+                        ? new SolidColorBrush(Color.FromRgb(252, 165, 165))
+                        : new SolidColorBrush(Color.FromRgb(185, 28, 28));
                 }
                 else
                 {
-                    border.Background = new SolidColorBrush(Color.FromRgb(6, 78, 59));
+                    border.Background = dark
+                        ? new SolidColorBrush(Color.FromRgb(16, 62, 45))
+                        : new SolidColorBrush(Color.FromRgb(209, 250, 229));
                     border.BorderBrush = isSelected
-                        ? new SolidColorBrush(Color.FromRgb(56, 189, 248))
-                        : new SolidColorBrush(Color.FromRgb(34, 197, 94));
+                        ? accentBorder
+                        : new SolidColorBrush(Color.FromRgb(16, 185, 129));
                     sub.Text = ShortenBadge(binding.DisplayLabel);
-                    sub.Foreground = new SolidColorBrush(Color.FromRgb(134, 239, 172));
+                    sub.Foreground = dark
+                        ? new SolidColorBrush(Color.FromRgb(134, 239, 172))
+                        : new SolidColorBrush(Color.FromRgb(4, 120, 87));
                 }
                 border.ToolTip = $"{key.TopLegend} (0x{key.HidCode:X2}) → {binding.DisplayLabel}";
             }
             else
             {
-                border.Background = new SolidColorBrush(Color.FromRgb(30, 41, 59));
+                border.Background = dark
+                    ? new SolidColorBrush(Color.FromRgb(45, 45, 45))
+                    : new SolidColorBrush(Color.FromRgb(255, 255, 255));
                 border.BorderBrush = isSelected
-                    ? new SolidColorBrush(Color.FromRgb(56, 189, 248))
-                    : new SolidColorBrush(Color.FromRgb(71, 85, 105));
+                    ? accentBorder
+                    : (dark ? new SolidColorBrush(Color.FromRgb(72, 72, 72)) : new SolidColorBrush(Color.FromRgb(208, 213, 221)));
                 sub.Text = key.SubLegend;
-                sub.Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139));
+                sub.Foreground = dark
+                    ? new SolidColorBrush(Color.FromRgb(140, 140, 140))
+                    : new SolidColorBrush(Color.FromRgb(100, 116, 139));
                 border.ToolTip = $"{key.TopLegend} (默认 HID: 0x{key.HidCode:X2})";
             }
 
-            border.BorderThickness = isSelected ? new Thickness(2.4) : new Thickness(1.2);
+            border.BorderThickness = isSelected ? new Thickness(2.3) : new Thickness(1.2);
         }
     }
 
@@ -360,6 +569,8 @@ public partial class MainWindow : Window
         string clean = label.Replace("Ctrl+", "C+").Replace("Shift+", "S+").Replace("Alt+", "A+").Replace("Win+", "W+");
         return clean.Length > 6 ? clean[..6] : clean;
     }
+
+    // ==================== Key Selection & Binding Logic ====================
 
     private void SelectPhysicalKey(PhysicalKeySpec key)
     {
@@ -557,7 +768,6 @@ public partial class MainWindow : Window
         }
         else if (RbKindCombo.IsChecked == true)
         {
-            // Check if a multi-chord preset (like Alt+Space+X) is directly selected
             if (CmbShortcutPresets.SelectedItem is ActionListItem presetItem &&
                 presetItem.Option.ChordKeys is { Length: > 1 } &&
                 GetCheckedModifiers() == presetItem.Option.Modifiers)
@@ -704,7 +914,7 @@ public partial class MainWindow : Window
             }
             else if (_lastSnapshot?.OnlineState == DeviceOnlineState.ReceiverSleeping)
             {
-                ShowBanner("💡 2.4G 接收器在线，键盘当前处于省电休眠状态（请先按一下键盘任意键唤醒后再点刷新，或按任意键将自动刷新）。", isWarning: true);
+                ShowBanner("💡 2.4G 接收器在线，键盘正处于省电休眠状态（请先按一下键盘任意键唤醒后再点刷新，或按任意键自动刷新）。", isWarning: true);
             }
             else
             {
@@ -871,7 +1081,7 @@ public partial class MainWindow : Window
     private void BtnCaptureComboKey_Click(object sender, RoutedEventArgs e)
     {
         _captureMode = CaptureTarget.ComboKey;
-        BtnCaptureComboKey.Content = "⌨️ 请按下主键...";
+        BtnCaptureComboKey.Content = "⌨️ 按下主键...";
         ShowBanner("请按下组合键中的非修饰主键（如 C、V、F4、S 等）。", isWarning: false);
     }
 
@@ -879,7 +1089,6 @@ public partial class MainWindow : Window
     {
         Key actualKey = e.Key == Key.System ? e.SystemKey : e.Key;
 
-        // If keyboard was sleeping in 2.4G mode and user just pressed a physical key, wake-refresh immediately!
         if (_lastSnapshot?.OnlineState == DeviceOnlineState.ReceiverSleeping &&
             (DateTime.UtcNow - _lastKeyWakeTriggerUtc).TotalMilliseconds > 800)
         {
@@ -887,7 +1096,6 @@ public partial class MainWindow : Window
             _ = _hidService.RefreshStatusAsync(userInitiated: false);
         }
 
-        // Update Live Key Tester
         bool mapped = KeyboardLayoutCatalog.TryMapWpfKeyToHid(actualKey, out byte hid);
         TxtKeyTesterMain.Text = $"{actualKey}  {(mapped ? $"(HID: 0x{hid:X2})" : "")}";
         TxtKeyTesterDetail.Text = $"Modifiers: {Keyboard.Modifiers} · Repeat: {e.IsRepeat} · Time: {DateTime.Now:HH:mm:ss.fff}";
@@ -904,13 +1112,12 @@ public partial class MainWindow : Window
 
         if (_captureMode == CaptureTarget.ComboKey && mapped)
         {
-            // Ignore standalone modifier press while waiting for main chord key
             if (hid is >= 0xE0 and <= 0xE7)
                 return;
 
             e.Handled = true;
             _captureMode = CaptureTarget.None;
-            BtnCaptureComboKey.Content = "🎯 按键捕获";
+            BtnCaptureComboKey.Content = "🎯 捕获";
             SelectComboMainKey(hid);
             ShowBanner($"已捕获组合主键：{KeyboardLayoutCatalog.GetHidCodeName(hid)} (0x{hid:X2})", isWarning: false);
             return;
@@ -1162,7 +1369,6 @@ public partial class MainWindow : Window
             DelayMs = s.DelayMs
         }).ToList();
 
-        // Update labels on any bound keys in active profile and re-sync them
         var boundKeys = ActiveProfile.Bindings
             .Where(b => b.Kind == KeyBindingKind.HardwareMacro && b.MacroId == m.Id)
             .ToList();
@@ -1277,6 +1483,8 @@ public partial class MainWindow : Window
     private void UpdateStatusUi(HidStatusSnapshot snap)
     {
         _lastSnapshot = snap;
+        bool dark = ThemeManager.IsDarkEffective;
+
         TxtStatusHeadline.Text = snap.StatusHeadline;
         TxtStatusDetail.Text = snap.StatusDetail;
 
@@ -1291,7 +1499,8 @@ public partial class MainWindow : Window
         {
             int pct = Math.Clamp(snap.BatteryPercent.Value, 0, 100);
             TxtBatteryPercent.Text = $"{pct}%";
-            BatteryFillBar.Width = Math.Max(4, 60.0 * pct / 100.0);
+            // Sidebar battery track is ~184px wide
+            BatteryFillBar.Width = Math.Max(6, 184.0 * pct / 100.0);
             BatteryFillBar.Background = pct <= 20
                 ? new SolidColorBrush(Color.FromRgb(239, 68, 68))
                 : (snap.IsBatteryCached
@@ -1307,20 +1516,32 @@ public partial class MainWindow : Window
         if (snap.OnlineState == DeviceOnlineState.OnlineAwake)
         {
             TxtBatteryTag.Text = snap.Transport == ConnectionTransport.UsbWired ? "USB 实时" : "2.4G 实时";
-            TxtBatteryTag.Foreground = new SolidColorBrush(Color.FromRgb(134, 239, 172));
-            BatteryStateBadge.Background = new SolidColorBrush(Color.FromRgb(6, 78, 59));
+            TxtBatteryTag.Foreground = dark
+                ? new SolidColorBrush(Color.FromRgb(134, 239, 172))
+                : new SolidColorBrush(Color.FromRgb(4, 120, 87));
+            BatteryStateBadge.Background = dark
+                ? new SolidColorBrush(Color.FromRgb(16, 62, 45))
+                : new SolidColorBrush(Color.FromRgb(209, 250, 229));
         }
         else if (snap.OnlineState == DeviceOnlineState.ReceiverSleeping)
         {
             TxtBatteryTag.Text = "休眠缓存";
-            TxtBatteryTag.Foreground = new SolidColorBrush(Color.FromRgb(253, 230, 138));
-            BatteryStateBadge.Background = new SolidColorBrush(Color.FromRgb(69, 26, 3));
+            TxtBatteryTag.Foreground = dark
+                ? new SolidColorBrush(Color.FromRgb(253, 230, 138))
+                : new SolidColorBrush(Color.FromRgb(180, 83, 9));
+            BatteryStateBadge.Background = dark
+                ? new SolidColorBrush(Color.FromRgb(69, 26, 3))
+                : new SolidColorBrush(Color.FromRgb(254, 243, 199));
         }
         else
         {
             TxtBatteryTag.Text = "离线缓存";
-            TxtBatteryTag.Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184));
-            BatteryStateBadge.Background = new SolidColorBrush(Color.FromRgb(30, 41, 59));
+            TxtBatteryTag.Foreground = dark
+                ? new SolidColorBrush(Color.FromRgb(160, 160, 160))
+                : new SolidColorBrush(Color.FromRgb(100, 116, 139));
+            BatteryStateBadge.Background = dark
+                ? new SolidColorBrush(Color.FromRgb(52, 52, 52))
+                : new SolidColorBrush(Color.FromRgb(233, 233, 233));
         }
 
         TxtBatteryTime.Text = snap.LastBatteryRefreshLocal.HasValue
@@ -1340,18 +1561,29 @@ public partial class MainWindow : Window
 
     private void ShowBanner(string message, bool isWarning)
     {
+        _lastBannerIsWarning = isWarning;
         TxtBannerMessage.Text = message;
+        ApplyBannerBrushStyle(isWarning);
+    }
+
+    private void ApplyBannerBrushStyle(bool isWarning)
+    {
+        bool dark = ThemeManager.IsDarkEffective;
         if (isWarning)
         {
-            FeedbackBanner.Background = new SolidColorBrush(Color.FromRgb(69, 26, 3));
-            FeedbackBanner.BorderBrush = new SolidColorBrush(Color.FromRgb(217, 119, 6));
-            TxtBannerMessage.Foreground = new SolidColorBrush(Color.FromRgb(254, 243, 199));
+            FeedbackBanner.Background = dark
+                ? new SolidColorBrush(Color.FromRgb(58, 38, 16))
+                : new SolidColorBrush(Color.FromRgb(255, 251, 235));
+            FeedbackBanner.BorderBrush = dark
+                ? new SolidColorBrush(Color.FromRgb(180, 83, 9))
+                : new SolidColorBrush(Color.FromRgb(245, 158, 11));
+            BannerAccentBar.Background = new SolidColorBrush(Color.FromRgb(245, 158, 11));
         }
         else
         {
-            FeedbackBanner.Background = new SolidColorBrush(Color.FromRgb(23, 37, 84));
-            FeedbackBanner.BorderBrush = new SolidColorBrush(Color.FromRgb(29, 78, 216));
-            TxtBannerMessage.Foreground = new SolidColorBrush(Color.FromRgb(219, 234, 254));
+            FeedbackBanner.SetResourceReference(Border.BackgroundProperty, "CardBgBrush");
+            FeedbackBanner.SetResourceReference(Border.BorderBrushProperty, "CardBorderBrush");
+            BannerAccentBar.SetResourceReference(Border.BackgroundProperty, "AccentBrush");
         }
     }
 
@@ -1369,10 +1601,13 @@ public partial class MainWindow : Window
             return;
         }
 
+        ThemeManager.EffectiveThemeChanged -= OnEffectiveThemeChanged;
+
         if (_trayIcon != null)
         {
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
+            _trayIcon = null;
         }
         if (_currentTrayHIcon != IntPtr.Zero)
         {
@@ -1381,5 +1616,6 @@ public partial class MainWindow : Window
         }
         _trayAvatarBitmap?.Dispose();
         _hidService.Dispose();
+        System.Windows.Application.Current?.Shutdown(0);
     }
 }

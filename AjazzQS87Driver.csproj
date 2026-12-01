@@ -10,7 +10,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>AjazzQS87Driver</AssemblyName>
     <RootNamespace>AjazzQS87Driver</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Product>AJAZZ QS87 独立轻量驱动</Product>
     <Company>Standalone Open Utility</Company>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>

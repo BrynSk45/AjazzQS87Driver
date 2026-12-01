@@ -7,6 +7,13 @@ using AjazzQS87Driver.Protocol;
 
 namespace AjazzQS87Driver.Models;
 
+public enum AppThemeMode
+{
+    System = 0,
+    Light = 1,
+    Dark = 2
+}
+
 public enum KeyBindingKind
 {
     Default = 0,
@@ -78,6 +85,8 @@ public sealed class AppStateConfig
     public DateTime? LastBatteryUpdatedLocal { get; set; }
     public ConnectionTransport LastKnownTransport { get; set; } = ConnectionTransport.None;
     public bool CloseToTray { get; set; } = true;
+    public AppThemeMode ThemeMode { get; set; } = AppThemeMode.System;
+    public bool AutoStartSilentToTray { get; set; } = true;
     public List<PendingSyncItem> PendingQueue { get; set; } = new();
 
     public static AppStateConfig CreateDefault()

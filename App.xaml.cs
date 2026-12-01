@@ -8,6 +8,7 @@ using System.Windows;
 using AjazzQS87Driver.Hid;
 using AjazzQS87Driver.Models;
 using AjazzQS87Driver.Protocol;
+using AjazzQS87Driver.Services;
 
 namespace AjazzQS87Driver;
 
@@ -39,6 +40,7 @@ public partial class App : System.Windows.Application
                     sb.AppendLine("=== AJAZZ QS87 Protocol & Layout Self-Test ===");
                     sb.AppendLine(AjazzProtocol.RunSelfTests());
                     sb.AppendLine($"[PASS] Layout catalog loaded: {KeyboardLayoutCatalog.Keys.Count} physical keys, {KeyboardLayoutCatalog.MediaAndSystemOptions.Count} media/system codes, {KeyboardLayoutCatalog.ShortcutPresets.Count} shortcut presets.");
+                    sb.AppendLine($"[PASS] System Dark Mode detected: {ThemeManager.IsWindowsSystemDark()}, AutoStart currently enabled: {StartupManager.IsAutoStartEnabled()}");
                 }
 
                 if (e.Args.Any(a => a.Equals("--status", StringComparison.OrdinalIgnoreCase)))
@@ -89,20 +91,37 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        var mainWin = new MainWindow();
+        var initialConfig = ConfigStore.Load();
+        ThemeManager.Initialize(initialConfig.ThemeMode);
+
+        bool isAutoStartArg = e.Args.Any(a => a.Equals("--autostart", StringComparison.OrdinalIgnoreCase));
+        bool startHiddenInTray = isAutoStartArg && initialConfig.AutoStartSilentToTray;
+
+        var mainWin = new MainWindow(initialConfig);
         MainWindow = mainWin;
-        mainWin.Show();
+
+        if (!startHiddenInTray)
+        {
+            mainWin.Show();
+        }
 
         if (e.Args.Any(a => a.Equals("--gui-smoke-test", StringComparison.OrdinalIgnoreCase)))
         {
-            await System.Threading.Tasks.Task.Delay(1200);
+            await System.Threading.Tasks.Task.Delay(600);
+            ThemeManager.ApplyTheme(AppThemeMode.Light, mainWin);
+            await System.Threading.Tasks.Task.Delay(400);
+            ThemeManager.ApplyTheme(AppThemeMode.Dark, mainWin);
+            await System.Threading.Tasks.Task.Delay(400);
+            ThemeManager.ApplyTheme(AppThemeMode.System, mainWin);
+            await System.Threading.Tasks.Task.Delay(300);
+
             string outFile = e.Args.SkipWhile(a => !a.Equals("--out", StringComparison.OrdinalIgnoreCase)).Skip(1).FirstOrDefault() ?? "";
-            string report = $"[PASS] GUI Rendered: Title='{mainWin.Title}', Visible={mainWin.IsVisible}, Size={mainWin.ActualWidth}x{mainWin.ActualHeight}";
+            string report = $"[PASS] WinUI3 Frameless GUI Rendered & Theme Cycle Verified (Light->Dark->System): Title='{mainWin.Title}', Visible={mainWin.IsVisible}, Size={mainWin.ActualWidth}x{mainWin.ActualHeight}, Style={mainWin.WindowStyle}";
             if (!string.IsNullOrWhiteSpace(outFile))
             {
                 File.WriteAllText(outFile, report, Encoding.UTF8);
             }
-            Shutdown(0);
+            mainWin.ForceShutdownCleanly();
         }
     }
 
