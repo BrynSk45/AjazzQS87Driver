@@ -69,6 +69,11 @@ dotnet publish -c Release -r win-x64 --self-contained true `
 .\publish\AjazzQS87Driver.exe --self-test
 ```
 
+## 🤝 贡献者 (Contributors)
+
+- **Antigravity (Google DeepMind)** — 官方驱动逆向根因分析、双句柄 HID 协议栈重构与无边框 WinUI 3 独立应用开发
+- **[@BrynSk45](https://github.com/BrynSk45)** — 项目发起、QS87 真机联调验证与长离猫猫应用图标提供
+
 ## 📄 开源许可
 
 本项目采用 [MIT License](LICENSE) 开源。

@@ -12,7 +12,8 @@
     <RootNamespace>AjazzQS87Driver</RootNamespace>
     <Version>1.1.0</Version>
     <Product>AJAZZ QS87 独立轻量驱动</Product>
-    <Company>Standalone Open Utility</Company>
+    <Authors>Antigravity (Google DeepMind)</Authors>
+    <Company>Antigravity</Company>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
