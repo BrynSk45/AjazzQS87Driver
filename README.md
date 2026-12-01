@@ -1,7 +1,7 @@
 <div align="center">
   <img src="Assets/logo.png" width="108" height="108" alt="AjazzQS87Driver Logo" />
   <h1>AJAZZ QS87 三模无光版 · 独立轻量增强驱动</h1>
-  <p>针对黑爵 AJAZZ QS87 三模无光版（<code>kb-k600t</code> / <code>device_type=301</code>）重新构建的零依赖 Windows 原生独立驱动工具</p>
+  <p>针对黑爵 AJAZZ QS87 三模无光版（<code>kb-k600t</code> / <code>device_type=301</code>）重新构建的零依赖 Windows 原生独立驱动工具，由Gemini4Carbon一轮对话完成</p>
 </div>
 
 ---
