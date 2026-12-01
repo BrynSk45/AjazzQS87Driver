@@ -1,0 +1,18 @@
+# Build results
+[Bb]in/
+[Oo]bj/
+publish/
+out/
+
+# Local runtime state & user shortcuts
+data/
+*.lnk
+*.user
+*.suo
+
+# IDE / OS folders
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
